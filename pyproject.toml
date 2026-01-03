@@ -1,0 +1,34 @@
+[project]
+name = "triton-project"
+version = "0.1.0"
+description = ""
+requires-python = ">=3.10"
+dependencies = [
+    "torch",
+    "torchvision",
+    "torchaudio",
+    "triton-windows<3.6",
+]
+
+# 1. 配置清华源为默认源（下载普通包快）
+[[tool.uv.index]]
+name = "pypi"
+url = "https://pypi.tuna.tsinghua.edu.cn/simple"
+default = true
+
+# 2. 配置 PyTorch CUDA 源为“显式”源（explicit）
+[[tool.uv.index]]
+name = "pytorch-cu121"
+url = "https://download.pytorch.org/whl/cu121"
+explicit = true
+
+# 3. 【关键步骤】指定 torch 全家桶强制去 pytorch-cu121 源找
+[tool.uv.sources]
+torch = { index = "pytorch-cu121" }
+torchvision = { index = "pytorch-cu121" }
+torchaudio = { index = "pytorch-cu121" }
+
+[dependency-groups]
+dev = [
+    "ruff>=0.14.10",
+]
