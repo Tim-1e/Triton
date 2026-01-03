@@ -92,24 +92,33 @@ def main() -> None:
     x = A.t()  # shape: [2048, 4096]，通常是 non-contiguous
     print(f"x.is_contiguous(): {x.is_contiguous()}  (stride={x.stride()})")
 
-    # correctness
+    # ========== Correctness ==========
     ref = torch_copy(x)
     out = triton_copy_strided(x)
-    assert_close(out, ref, rtol=1e-3, atol=1e-3, msg="triton_copy_strided != torch.clone")
-    print("correctness: OK")
+    assert_close(out, ref, rtol=1e-3, atol=1e-3, name="correctness")
 
-    # benchmark（注意：torch.compile 在 windows + triton-windows 环境可能不可用，会自动跳过）
-    results = []
-    results.append(bench_cuda("eager(torch.clone)", lambda: torch_copy(x)))
-
-    compiled, reason = maybe_compile(torch_copy, (x,))
-    if compiled is not None:
-        results.append(bench_cuda("compiled(torch.compile)", lambda: compiled(x)))
+    # ========== Benchmark ==========
+    # 1. eager
+    t_eager = bench_cuda(lambda: torch_copy(x), warmup=10, iters=100)
+    
+    # 2. compiled (可选)
+    fn_compiled, compile_msg = maybe_compile(torch_copy, (x,))
+    if fn_compiled is not None:
+        t_compiled = bench_cuda(lambda: fn_compiled(x), warmup=10, iters=100)
     else:
-        print(f"compiled: SKIP ({reason})")
-
-    results.append(bench_cuda("triton(handwritten)", lambda: triton_copy_strided(x)))
-    print_bench(results)
+        t_compiled = None
+    
+    # 3. triton
+    t_triton = bench_cuda(lambda: triton_copy_strided(x), warmup=10, iters=100)
+    
+    print_bench(
+        "eager(torch.clone)",
+        "triton(handwritten)",
+        t_eager,
+        t_triton,
+        t_compiled,
+        compile_msg,
+    )
 
 
 if __name__ == "__main__":

@@ -91,22 +91,33 @@ def main() -> None:
     x = torch.randn((M, N), device="cuda", dtype=torch.float16)
     bias = torch.randn((N,), device="cuda", dtype=torch.float16)
 
+    # ========== Correctness ==========
     ref = torch_bias_relu(x, bias)
     out = triton_bias_relu(x, bias)
-    assert_close(out, ref, rtol=1e-3, atol=1e-3, msg="triton_bias_relu != torch_bias_relu")
-    print("correctness: OK")
+    assert_close(out, ref, rtol=1e-3, atol=1e-3, name="correctness")
 
-    results = []
-    results.append(bench_cuda("eager(torch.relu(x+b))", lambda: torch_bias_relu(x, bias)))
-
-    compiled, reason = maybe_compile(torch_bias_relu, (x, bias))
-    if compiled is not None:
-        results.append(bench_cuda("compiled(torch.compile)", lambda: compiled(x, bias)))
+    # ========== Benchmark ==========
+    # 1. eager
+    t_eager = bench_cuda(lambda: torch_bias_relu(x, bias), warmup=10, iters=100)
+    
+    # 2. compiled (可选)
+    fn_compiled, compile_msg = maybe_compile(torch_bias_relu, (x, bias))
+    if fn_compiled is not None:
+        t_compiled = bench_cuda(lambda: fn_compiled(x, bias), warmup=10, iters=100)
     else:
-        print(f"compiled: SKIP ({reason})")
-
-    results.append(bench_cuda("triton(handwritten)", lambda: triton_bias_relu(x, bias)))
-    print_bench(results)
+        t_compiled = None
+    
+    # 3. triton
+    t_triton = bench_cuda(lambda: triton_bias_relu(x, bias), warmup=10, iters=100)
+    
+    print_bench(
+        "eager(torch.relu(x+b))",
+        "triton(handwritten)",
+        t_eager,
+        t_triton,
+        t_compiled,
+        compile_msg,
+    )
 
 
 if __name__ == "__main__":
