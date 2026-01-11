@@ -32,11 +32,12 @@ def layernorm_kernel(
     y_ptr,
     gamma_ptr,
     beta_ptr,
-    mean_ptr,  # 可选：保存 mean
-    rstd_ptr,  # 可选：保存 1/sqrt(var+eps)
+    mean_ptr,
+    rstd_ptr,
     stride,
     N,
     eps,
+    SAVE_STATS: tl.constexpr,  # 是否保存 mean/rstd（用布尔标志代替指针检查）
     BLOCK_SIZE: tl.constexpr,
 ):
     """
@@ -44,6 +45,9 @@ def layernorm_kernel(
     1. 第一轮 load：计算 mean
     2. 第二轮 load：计算 var
     3. 第三轮 load：normalize + scale + shift
+    
+    注：SAVE_STATS 使用 constexpr 布尔标志而非指针检查，
+         确保编译时能正确优化掉未使用的存储操作
     """
     row = tl.program_id(0)
     row_start = x_ptr + row * stride
@@ -79,9 +83,9 @@ def layernorm_kernel(
     tl.store(y_row_start + cols, y, mask=mask)
     
     # 可选：保存 mean/rstd（backward 会用到）
-    if mean_ptr:
+    # 使用 constexpr 布尔标志确保编译时优化
+    if SAVE_STATS:
         tl.store(mean_ptr + row, mean)
-    if rstd_ptr:
         tl.store(rstd_ptr + row, rstd)
 
 
@@ -106,12 +110,17 @@ def layernorm_triton(
     BLOCK_SIZE = triton.next_power_of_2(N)
     grid = (M,)
     
+    # 创建占位张量（即使不使用也需要传入有效指针）
+    mean_dummy = torch.empty((M,), device=x.device, dtype=torch.float32)
+    rstd_dummy = torch.empty((M,), device=x.device, dtype=torch.float32)
+    
     layernorm_kernel[grid](
         x, y, gamma, beta,
-        None, None,  # 这里不需要保存 mean/rstd
+        mean_dummy, rstd_dummy,  # 传入有效指针，但不会被写入（SAVE_STATS=False）
         x.stride(0),
         N,
         eps,
+        SAVE_STATS=False,  # 不保存统计信息
         BLOCK_SIZE=BLOCK_SIZE,
     )
     return y

@@ -7,7 +7,10 @@ dependencies = [
     "torch",
     "torchvision",
     "torchaudio",
-    "triton-windows<3.6",
+    "matplotlib>=3.10.8",
+    "pandas>=2.3.3",
+    "setuptools>=80.9.0",
+    "triton-windows<3.2",
 ]
 
 # 1. 配置清华源为默认源（下载普通包快）

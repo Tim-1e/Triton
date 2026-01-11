@@ -70,9 +70,9 @@ def matmul_kernel(
     pid_m = first_pid_m + (pid % group_size_m)
     pid_n = (pid % num_pid_in_group) // group_size_m
 
-    # 当前 tile 在 C 中的起始位置
-    offs_am = (pid_m * BLOCK_M + tl.arange(0, BLOCK_M)) % M
-    offs_bn = (pid_n * BLOCK_N + tl.arange(0, BLOCK_N)) % N
+    # 当前 tile 在 C 中的起始位置（移除模运算，使用 mask 处理边界）
+    offs_am = pid_m * BLOCK_M + tl.arange(0, BLOCK_M)
+    offs_bn = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)
     offs_k = tl.arange(0, BLOCK_K)
 
     # 初始化 A/B 的指针
@@ -84,9 +84,11 @@ def matmul_kernel(
 
     # 沿 K 轴循环
     for k in range(0, tl.cdiv(K, BLOCK_K)):
-        # 加载当前 K tile
-        a = tl.load(a_ptrs, mask=offs_k[None, :] < K - k * BLOCK_K, other=0.0)
-        b = tl.load(b_ptrs, mask=offs_k[:, None] < K - k * BLOCK_K, other=0.0)
+        # 加载当前 K tile（添加 M/N 维度的边界检查）
+        mask_a = (offs_am[:, None] < M) & (offs_k[None, :] < K - k * BLOCK_K)
+        mask_b = (offs_k[:, None] < K - k * BLOCK_K) & (offs_bn[None, :] < N)
+        a = tl.load(a_ptrs, mask=mask_a, other=0.0)
+        b = tl.load(b_ptrs, mask=mask_b, other=0.0)
         # 累加：dot product
         accumulator += tl.dot(a, b)
         # 移动指针到下一个 K tile

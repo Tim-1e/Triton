@@ -1,10 +1,13 @@
 """
-03 - 融合算子：bias + ReLU（fuse elementwise）
+03 - Batch 融合算子：bias + ReLU（fuse elementwise）
 
 学习点：
 - 为什么 fuse：减少 kernel launch、减少中间张量写回显存
-- broadcast：bias 只按列索引（N 维）
-- 2D grid：沿 (M, N) 两个维度切块
+- broadcast：bias 在 batch 和 M 维度上广播
+- 3D 数据处理：batch 维度并行化
+
+输入：X[batch, M, N], bias[N]
+输出：Y[batch, M, N] = ReLU(X + bias)
 """
 
 import os
@@ -26,50 +29,82 @@ def bias_relu_kernel(
     x_ptr,
     b_ptr,
     y_ptr,
+    B,
     M,
     N,
     stride_x0,
     stride_x1,
+    stride_x2,
     stride_y0,
     stride_y1,
+    stride_y2,
     BM: tl.constexpr,
     BN: tl.constexpr,
 ):
-    pid_m = tl.program_id(axis=0)
-    pid_n = tl.program_id(axis=1)
+    """
+    每个 program 处理 batch 中某个样本的一个 (BM, BN) tile
+    """
+    pid = tl.program_id(axis=0)
+    
+    # 计算当前 program 负责哪个 batch、哪个 tile
+    num_tiles_n = tl.cdiv(N, BN)
+    num_tiles_m = tl.cdiv(M, BM)
+    num_tiles_per_batch = num_tiles_m * num_tiles_n
+    
+    batch_idx = pid // num_tiles_per_batch
+    tile_idx = pid % num_tiles_per_batch
+    tile_m = tile_idx // num_tiles_n
+    tile_n = tile_idx % num_tiles_n
 
-    offs_m = pid_m * BM + tl.arange(0, BM)[:, None]
-    offs_n = pid_n * BN + tl.arange(0, BN)[None, :]
-    mask = (offs_m < M) & (offs_n < N)
+    offs_m = tile_m * BM + tl.arange(0, BM)[:, None]
+    offs_n = tile_n * BN + tl.arange(0, BN)[None, :]
+    mask = (batch_idx < B) & (offs_m < M) & (offs_n < N)
 
-    x = tl.load(x_ptr + offs_m * stride_x0 + offs_n * stride_x1, mask=mask, other=0.0)
-    b = tl.load(b_ptr + offs_n, mask=(offs_n < N), other=0.0)  # broadcast to [BM, BN]
+    # 加载 x[batch_idx, m, n]
+    x = tl.load(x_ptr + batch_idx * stride_x0 + offs_m * stride_x1 + offs_n * stride_x2, mask=mask, other=0.0)
+    
+    # 加载 bias[n]，broadcast 到 [BM, BN]
+    # offs_n 已经是 [1, BN] 形状，直接用作索引
+    b = tl.load(b_ptr + offs_n, mask=(offs_n < N), other=0.0)
 
     y = tl.maximum(x + b, 0.0)
-    tl.store(y_ptr + offs_m * stride_y0 + offs_n * stride_y1, y, mask=mask)
+    tl.store(y_ptr + batch_idx * stride_y0 + offs_m * stride_y1 + offs_n * stride_y2, y, mask=mask)
 
 
 def triton_bias_relu(x: torch.Tensor, bias: torch.Tensor, *, BM: int = 64, BN: int = 256) -> torch.Tensor:
+    """
+    x: shape (B, M, N)
+    bias: shape (N,)
+    返回: shape (B, M, N)
+    """
     if x.device.type != "cuda" or bias.device.type != "cuda":
         raise ValueError("x/bias 必须在 CUDA 上")
-    if x.ndim != 2 or bias.ndim != 1:
-        raise ValueError("x 必须是 [M,N]，bias 必须是 [N]")
-    M, N = x.shape
+    if x.ndim != 3 or bias.ndim != 1:
+        raise ValueError("x 必须是 [B,M,N]，bias 必须是 [N]")
+    B, M, N = x.shape
     if bias.numel() != N:
         raise ValueError("bias 长度必须等于 N")
 
     y = torch.empty_like(x)
-    grid = (triton.cdiv(M, BM), triton.cdiv(N, BN))
+    
+    # 总 program 数 = batch * tiles_per_batch
+    num_tiles_m = triton.cdiv(M, BM)
+    num_tiles_n = triton.cdiv(N, BN)
+    grid = (B * num_tiles_m * num_tiles_n,)
+    
     bias_relu_kernel[grid](
         x,
         bias,
         y,
+        B,
         M,
         N,
         x.stride(0),
         x.stride(1),
+        x.stride(2),
         y.stride(0),
         y.stride(1),
+        y.stride(2),
         BM=BM,
         BN=BN,
         num_warps=4,
@@ -87,8 +122,11 @@ def main() -> None:
     env_note()
     print(f"triton: {triton.__version__}")
 
-    M, N = 4096, 4096
-    x = torch.randn((M, N), device="cuda", dtype=torch.float16)
+    batch = 256
+    M, N = 1024, 2048
+    print(f"shape: ({batch}, {M}, {N}) = {batch*M*N:,} 个元素\n")
+    
+    x = torch.randn((batch, M, N), device="cuda", dtype=torch.float16)
     bias = torch.randn((N,), device="cuda", dtype=torch.float16)
 
     # ========== Correctness ==========
